@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "*.zip"
+      - "Brawl-AI-GitHub-ready.zip"
       - ".github/workflows/build-from-zip.yml"
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Extract Android project ZIP
+      - name: Extract project and locate Gradle wrapper
         shell: bash
         run: |
           ZIP_FILE="$(find . -maxdepth 1 -type f -iname 'Brawl-AI-GitHub-ready.zip' -print -quit)"
@@ -31,26 +31,58 @@ jobs:
             echo "Brawl-AI-GitHub-ready.zip was not found in the repository root."
             exit 1
           fi
+
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
-          if [ ! -f extracted/gradlew ]; then
+
+          GRADLEW="$(find extracted -type f -name gradlew -print -quit)"
+          if [ -z "$GRADLEW" ]; then
             echo "gradlew was not found after extraction."
-            find extracted -maxdepth 3 -type f | head -80
+            find extracted -maxdepth 4 -type f | head -100
             exit 1
           fi
-          chmod +x extracted/gradlew
+
+          PROJECT_DIR="$(dirname "$GRADLEW")"
+          if [ ! -d "$PROJECT_DIR/app/src" ]; then
+            echo "Android source folder app/src was not found in $PROJECT_DIR"
+            find "$PROJECT_DIR/app" -maxdepth 3 -print 2>/dev/null || true
+            exit 1
+          fi
+
+          chmod +x "$GRADLEW"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Fix Kotlin JVM setter name clashes
+        shell: bash
+        run: |
+          find "$PROJECT_DIR/app/src" -type f -name "*.kt" -exec perl -pi -e '
+            s/\bsetMode\b/changeMode/g;
+            s/\bsetAllies\b/changeAllies/g;
+            s/\bsetEnemies\b/changeEnemies/g;
+            s/\bsetBanned\b/changeBanned/g;
+          ' {} +
 
       - name: Run unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
-        working-directory: extracted
+        working-directory: ${{ env.PROJECT_DIR }}
 
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
-        working-directory: extracted
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Collect APK
+        shell: bash
+        run: |
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -type f -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "Debug APK was not generated."
+            exit 1
+          fi
+          cp "$APK" "$GITHUB_WORKSPACE/Brawl-AI-Draft-Assistant.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Brawl-AI-Draft-Assistant-APK
-          path: extracted/app/build/outputs/apk/debug/*.apk
+          path: Brawl-AI-Draft-Assistant.apk
           if-no-files-found: error
